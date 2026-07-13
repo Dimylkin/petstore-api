@@ -32,6 +32,28 @@ services:
       timeout: 3s
       retries: 10
 
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: petstore_prometheus
+    restart: unless-stopped
+    ports:
+      - "${PROMETHEUS_DOCKER_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - postgres
+      - redis
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: petstore_grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_DOCKER_PORT:-3000}:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+
 volumes:
   postgres_data:
   redis_data:
+  grafana_data:
