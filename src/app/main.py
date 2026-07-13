@@ -11,11 +11,14 @@ from src.settings.config import settings
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Инициализация Redis и освобождение ресурсов приложения."""
+    """Инициализация ресурсов приложения."""
 
     redis_client = RedisClient()
     redis_client.create()
-    await redis_client.check_connection()
+    try:
+        await redis_client.check_connection()
+    except Exception as exc:
+        print(f"Redis unavailable, application will work without cache: {exc}")
 
     yield
 

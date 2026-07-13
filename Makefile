@@ -1,4 +1,4 @@
-PYTEST = uv run --group test pytest
+PYTEST = uv run --group test -- python -m pytest
 POSTGRES_IMAGE ?= postgres:16-alpine
 REDIS_IMAGE ?= redis:7-alpine
 
