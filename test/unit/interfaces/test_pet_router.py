@@ -51,6 +51,13 @@ class TestPetAPI:
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
 
+    async def test_metrics_endpoint_is_exposed(self, client: AsyncClient) -> None:
+        response = await client.get("/metrics")
+
+        assert response.status_code == 200
+        assert "text/plain" in response.headers["content-type"]
+        assert "http_requests_total" in response.text
+
     async def test_create_pet_returns_created_entity(
         self,
         client: AsyncClient,
