@@ -1,0 +1,37 @@
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: petstore_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-petstore}
+      POSTGRES_USER: ${POSTGRES_USER:-petstore}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-petstore}
+    ports:
+      - "${POSTGRES_DOCKER_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-petstore} -d ${POSTGRES_DB:-petstore}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: petstore_redis
+    restart: unless-stopped
+    ports:
+      - "${REDIS_DOCKER_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres_data:
+  redis_data:
