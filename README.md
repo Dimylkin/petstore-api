@@ -1,177 +1,195 @@
 # PetStore API
 
-Учебный backend-проект на Python — каталог питомцев с демонстрацией медленных endpoint'ов, перенесенной базой данных на **PostgreSQL** и настроенным универсальным **Redis-кешированием** через декораторы.
+Учебный backend-проект на FastAPI: каталог питомцев с PostgreSQL как основным хранилищем, Redis-кешем для ускорения чтения, метриками Prometheus и CI-проверкой тестов с coverage.
 
-Три "тяжёлых" endpoint'а специально замедлены до ~5 секунд с помощью `asyncio.sleep(5)` при первом обращении к базе данных, чтобы наглядно продемонстрировать преимущества кеширования. Повторные запросы выполняются мгновенно.
-
----
+Три endpoint'а чтения специально замедлены через `HEAVY_OPERATION_DELAY`, чтобы показать разницу между холодным запросом в PostgreSQL и горячим ответом из Redis.
 
 ## Стек
 
-| Компонент       | Технология         |
-|-----------------|--------------------|
-| Web-фреймворк   | FastAPI            |
-| ORM             | SQLAlchemy (async) |
-| База данных     | PostgreSQL 16      |
-| Кеширование     | Redis 7            |
-| Валидация       | Pydantic v2        |
-| ASGI-сервер     | Uvicorn            |
-| Инфраструктура  | Docker Compose     |
-| Python          | 3.11+              |
+| Компонент | Технология |
+|---|---|
+| Web-фреймворк | FastAPI |
+| ASGI-сервер | Uvicorn |
+| ORM и миграции | SQLAlchemy async, Alembic |
+| База данных | PostgreSQL 16 |
+| Кеш | Redis 7 |
+| Метрики | prometheus-fastapi-instrumentator, Prometheus, Grafana |
+| Тесты | pytest, pytest-asyncio, pytest-cov, testcontainers |
+| CI | GitHub Actions |
+| Python | 3.11+ |
 
----
+## Архитектура
 
-## Работа с кэшем (Redis Caching)
-
-Кэширование в проекте реализовано на уровне сервисов с помощью кастомных декораторов `cache_manager`. Основная фишка архитектуры — **умная инвалидация по индексам сущностей**, предотвращающая отдачу устаревших (stale) данных клиенту.
-
-### 1. Генерация ключей (`KeyMaker`)
-Для каждого метода кэш-ключ создается динамически и детерминированно на основе сигнатуры функции и переданных аргументов. 
-- Название класса и метода формируют префикс (например: `cache:src.logic.pet_service.PetService.get_pet_by_id`).
-- Переданные аргументы (исключая технические `self` и `cls`) сериализуются в JSON с сортировкой ключей и хэшируются через SHA-256.
-- Пример результирующего ключа в Redis: `cache:src.logic.pet_service.PetService.get_pet_by_id:394eaa03d...`
-
-### 2. Декоратор `@cache_manager.cache`
-Применяется к медленным `async` методам чтения данных (например, `get_pet_by_id`).
-* **Параметры**:
-  - `ttl`: Время жизни кэша в секундах.
-  - `entity`: Строковое имя сущности (например, `"pet"`).
-  - `id_param`: Параметр метода, содержащий ID сущности (например, `"pet_id"`).
-* **Алгоритм**:
-  1. Строится детерминированный ключ кэша для текущего вызова.
-  2. Проверяется наличие ключа в Redis:
-     - **HIT (Есть в кэше)**: Данные десериализуются и возвращаются мгновенно. Оригинальный метод не вызывается.
-     - **MISS (Нет в кэше)**: Вызывается оригинальный метод (запрос к БД на ~5 секунд).
-  3. Полученный результат сериализуется через `CustomEncoder` (поддерживает Pydantic, Datetime, UUID) и сохраняется в Redis.
-  4. Если передан `id_param`, то создается **индекс связи** — в Redis-множество (Set) по ключу `cache_index:{entity}:{entity_id}` добавляется сгенерированный ключ кэша.
-
-### 3. Декоратор `@cache_manager.invalidate`
-Применяется к методам изменения/создания/удаления данных (например, `create_pet`).
-* **Параметры**:
-  - `entity`: Название изменяемой сущности (`"pet"`).
-  - `id_param`: Параметр метода с ID сущности.
-* **Алгоритм**:
-  1. Выполняется оригинальный метод модификации данных в базе.
-  2. Из аргументов извлекается ID сущности.
-  3. Из Redis считывается индекс сущности `cache_index:{entity}:{entity_id}`, хранящий список всех связанных кэш-ключей (например, детальная карточка питомца и рекомендации для него).
-  4. Одним запросом из Redis удаляются как все кэш-ключи из списка, так и сам индекс связи.
-  5. При следующем чтении клиент гарантированно получит свежие данные из БД.
-
----
-
-## Структура проекта
-
-```
-petstore-api/
-├── src/
-│   ├── app/
-│   │   ├── main.py             # Точка входа, lifespan (создание схем, seed, Redis)
-│   │   └── performance.py      # Утилиты измерения времени выполнения
-│   ├── database/
-│   │   ├── postgres/
-│   │   │   ├── connection.py   # Подключение к PostgreSQL через asyncpg
-│   │   │   ├── dao/pets.py     # DAO-слой для работы с питомцами
-│   │   │   ├── tables/pets.py  # SQLAlchemy-таблица pets
-│   │   │   └── migrations/     # Alembic migrations
-│   │   └── redis/              # Модуль кеширования Redis
-│   │       ├── redis_client.py # Singleton-клиент Redis
-│   │       ├── cache_manager.py# Декораторы @cache и @invalidate
-│   │       ├── key_maker.py    # Генератор детерминированных ключей
-│   │       ├── encoder.py      # JSONEncoder для Pydantic-моделей
-│   │       └── dao/
-│   │           └── cache_redis_dao.py
-│   ├── entity/
-│   │   └── pet.py              # Pydantic-схемы для запросов и ответов
-│   ├── interfaces/
-│   │   └── pet_router.py       # API-роуты (замер времени выполнения)
-│   ├── logic/
-│   │   └── pet_service.py      # Бизнес-логика с декораторами кеширования
-│   └── settings/
-│       └── config.py           # Настройки (Pydantic Settings, чтение .env)
-├── docker-compose.yml          # Запуск инфраструктуры (PG + Redis)
-├── .env                        # Переменные окружения (настройки портов и БД)
-├── pyproject.toml              # Runtime и test-зависимости проекта
-└── README.md
+```text
+src/
+  app/                    # FastAPI app, lifespan, /health, /metrics
+  interfaces/             # HTTP-роуты
+  logic/                  # Бизнес-логика PetService
+  entity/                 # Pydantic-схемы
+  database/
+    postgres/             # SQLAlchemy connection, tables, DAO, Alembic migrations
+    redis/                # Redis client, cache DAO, decorators, key maker, encoder
+  settings/               # Pydantic Settings
+monitoring/
+  prometheus.yml          # scrape /metrics
+test/
+  unit/
+  integration/
 ```
 
----
+## Redis и отказоустойчивость
 
-## Установка и запуск
+Redis используется только как кеш. Источник истины для бизнес-данных - PostgreSQL.
 
-### 1. Подготовка окружения
-Клонируйте проект и создайте файл `.env` в корневой директории `petstore-api` (можно скопировать из `.env.example`):
+Приложение поддерживает graceful degradation:
+
+- при старте Redis проверяется через `PING`, но недоступность Redis не валит FastAPI;
+- если чтение из Redis падает, сервис выполняет исходный запрос к PostgreSQL;
+- если запись результата в Redis падает, клиент все равно получает результат;
+- если инвалидация Redis падает, операция с PostgreSQL не откатывается.
+
+В `docker-compose.yml` для Redis подключен volume `redis_data:/data` и включен AOF:
+
+```yaml
+command: ["redis-server", "--appendonly", "yes"]
+```
+
+Это ускоряет восстановление кеша после рестарта Redis. Потеря Redis-кеша не приводит к потере бизнес-данных: кеш можно прогреть заново из PostgreSQL.
+
+## Кеширование
+
+Кеширование реализовано в `src/database/redis/cache_manager.py` через декораторы `cache_manager`.
+
+`@cache_manager.cache` применяется к медленным методам чтения:
+
+1. строит детерминированный ключ через `KeyMaker`;
+2. пытается прочитать значение из Redis;
+3. при cache hit возвращает десериализованный результат;
+4. при cache miss выполняет исходный метод;
+5. сохраняет результат в Redis с TTL;
+6. добавляет ключ в индекс `cache_index:{entity}:{entity_id}`.
+
+`@cache_manager.invalidate` применяется к методам изменения данных:
+
+1. сначала выполняет операцию в PostgreSQL;
+2. ищет индексные ключи Redis для сущности;
+3. удаляет связанные cache keys и index keys;
+4. при ошибке Redis возвращает успешный результат основной операции.
+
+## Локальный запуск
+
+Скопируйте пример окружения:
+
 ```bash
 cp .env.example .env
 ```
 
-### 2. Запуск инфраструктуры в Docker
-Запустите базы данных Postgres и Redis с помощью Docker Compose:
+Поднимите инфраструктуру:
+
 ```bash
 docker compose up -d
 ```
-*По умолчанию PostgreSQL будет доступен на внешнем порту `5433`, а Redis — на `6380`.*
 
-### 3. Создание виртуального окружения и установка зависимостей
+По умолчанию наружу публикуются:
+
+- PostgreSQL: `localhost:5433`;
+- Redis: `localhost:6380`;
+- Prometheus: `http://localhost:9090`;
+- Grafana: `http://localhost:3000`.
+
+Установите зависимости:
+
 ```bash
-python3 -m venv venv
-source venv/bin/activate      # для macOS / Linux
-# venv\Scripts\activate       # для Windows
-
-uv sync --group test
+make sync
 ```
 
-### 4. Применение миграций
+Примените миграции:
 
 ```bash
 uv run alembic upgrade head
 ```
 
-### 5. Запуск FastAPI приложения
+При необходимости заполните базу тестовыми питомцами:
+
 ```bash
-PYTHONPATH=. uvicorn src.app.main:app --reload
+uv run python scripts/seed.py
 ```
 
----
+Запустите приложение:
 
-## Описание endpoint'ов и замеры производительности
+```bash
+make start
+```
 
-### `GET /health`
-Проверка работоспособности. Отвечает мгновенно.
+Приложение будет доступно на `http://127.0.0.1:8000`.
 
----
+## Endpoint'ы
 
-### `POST /pets`
-Создание нового питомца. Инвалидирует кеш.
+| Метод | Путь | Назначение |
+|---|---|---|
+| `GET` | `/health` | Проверка, что приложение отвечает |
+| `GET` | `/metrics` | Prometheus-метрики приложения |
+| `POST` | `/pets` | Создать питомца и инвалидировать кеш |
+| `PATCH` | `/pets/{pet_id}` | Обновить питомца и инвалидировать кеш |
+| `GET` | `/pets/{pet_id}` | Получить питомца по ID |
+| `GET` | `/pets/search` | Найти питомцев по фильтрам |
+| `GET` | `/pets/{pet_id}/recommendations` | Получить похожих питомцев |
 
----
+## Проверка кеша
 
-### `GET /pets/{pet_id}` ⏱ ~5 сек (без кеша) / ~1 мс (с кешем)
-Получение полной информации о питомце по ID.
+Холодный запрос идет в PostgreSQL и занимает около `HEAVY_OPERATION_DELAY` секунд:
 
----
+```bash
+curl -s http://127.0.0.1:8000/pets/1
+```
 
-### `GET /pets/search` ⏱ ~5 сек (без кеша) / ~1 мс (с кешем)
-Поиск питомцев по фильтрам с автоматическим кэшированием по уникальным комбинациям query-параметров.
+Повторный запрос с теми же параметрами возвращается из Redis значительно быстрее:
 
----
+```bash
+curl -s http://127.0.0.1:8000/pets/1
+```
 
-### `GET /pets/{pet_id}/recommendations` ⏱ ~5 сек (без кеша) / ~1 мс (с кешем)
-Рекомендация похожих питомцев (по виду, породе или цене ±30%).
+Проверка graceful degradation:
 
----
+```bash
+docker compose stop redis
+curl -s http://127.0.0.1:8000/health
+curl -s http://127.0.0.1:8000/pets/1
+```
 
-## Сценарий проверки времени ответа (Кеширование в действии)
+Приложение должно продолжить отвечать и читать данные из PostgreSQL. После проверки Redis можно вернуть:
 
-1. Выполните первый (холодный) запрос к детальной информации о питомце:
-   ```bash
-   curl -s http://127.0.0.1:8000/pets/1
-   ```
-   *Запрос будет выполняться ~5 секунд. В ответе придет:*
-   `"execution_time_ms": 5007.64`
+```bash
+docker compose start redis
+```
 
-2. Выполните повторный (горячий) запрос:
-   ```bash
-   curl -s http://127.0.0.1:8000/pets/1
-   ```
-   *Запрос выполнится мгновенно. В ответе придет:*
-   `"execution_time_ms": 0.61` (время чтения из кэша Redis составило менее одной миллисекунды!)
+## Мониторинг
+
+FastAPI публикует метрики на `/metrics`. Prometheus из `monitoring/prometheus.yml` собирает их с `host.docker.internal:8000`.
+
+Порядок локальной проверки:
+
+1. Запустить приложение командой `make start`.
+2. Запустить инфраструктуру `docker compose up -d`.
+3. Открыть Prometheus: `http://localhost:9090`.
+4. Открыть Grafana: `http://localhost:3000`.
+
+## Тесты и CI
+
+Команды проекта:
+
+```bash
+make test-unit
+make test-integration
+make test-migrations
+make test-coverage
+make test-all
+```
+
+Integration tests используют testcontainers для PostgreSQL и Redis, поэтому для них нужен Docker.
+
+GitHub Actions workflow находится в `.github/workflows/ci.yml`. CI устанавливает зависимости через `uv sync --group test --frozen` и запускает:
+
+```bash
+uv run --group test -- python -m pytest test --cov=src --cov-report=term --cov-report=term-missing:skip-covered --cov-fail-under=80
+```
