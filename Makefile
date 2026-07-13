@@ -2,7 +2,13 @@ PYTEST = uv run --group test pytest
 POSTGRES_IMAGE ?= postgres:16-alpine
 REDIS_IMAGE ?= redis:7-alpine
 
-.PHONY: test-unit test-integration test-coverage test-all
+.PHONY: sync start test-unit test-integration test-coverage test-all
+
+sync:
+	uv sync --group test
+
+start:
+	PYTHONPATH=. uv run python -m uvicorn src.app.main:app --host 127.0.0.1 --port 8000 --reload
 
 test-unit:
 	$(PYTEST) test/unit -v

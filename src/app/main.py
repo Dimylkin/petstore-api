@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from prometheus_fastapi_instrumentator import Instrumentator
 
-from src.entity.pet import HealthResponse
 from src.database.redis.redis_client import RedisClient
+from src.entity.pet import HealthResponse
 from src.interfaces.pet_router import router as pet_router
 from src.settings.config import settings
 
@@ -28,6 +29,8 @@ app = FastAPI(
     version=settings.app_version,
     lifespan=lifespan,
 )
+
+Instrumentator().instrument(app).expose(app)
 
 app.include_router(pet_router)
 
